@@ -4,6 +4,7 @@ import { SAMPLE_KSE100 } from '../data/sampleKSE100';
 import { STORAGE_KEYS, readRaw, readJSON, removeKey, writeJSON } from '../lib/storage';
 import type { AttemptLog, Constituent, IndexDataset, IndexKey } from '../types';
 import { analyzeConstituents, isValidDataset, normalizeTicker, parseWeightage } from '../utils/dataValidator';
+import { normalisePrice } from './investmentCalculator';
 
 export const BUNDLED_CONSTITUENTS: Record<IndexKey, readonly Constituent[]> = {
   KSE100: SAMPLE_KSE100,
@@ -120,6 +121,7 @@ export function buildDataset(params: {
   sourceUrl?: string;
   retrievedAt?: string;
   importedFrom?: string;
+  prices?: Record<string, number>;
 }): IndexDataset {
   const meta = INDEX_META[params.index];
   const analysis = analyzeConstituents(params.constituents, meta);
@@ -134,6 +136,7 @@ export function buildDataset(params: {
     sourceUrl: params.sourceUrl,
     retrievedAt: params.retrievedAt ?? new Date().toISOString(),
     importedFrom: params.importedFrom,
+    ...(params.prices && Object.keys(params.prices).length > 0 ? { prices: params.prices } : {}),
   };
 }
 
@@ -201,12 +204,38 @@ export function constituentsFromTable(table: PsxTableData): Constituent[] {
 }
 
 /**
- * Parse PSX's server-rendered index page (dps.psx.com.pk/indices/...).
- * Used for both the proxied response and a (normally CORS-blocked) direct fetch.
+ * Pure extraction of current share prices (the "CURRENT" column) from a PSX
+ * constituents table. Rows without a usable price are skipped, never guessed.
+ */
+export function pricesFromTable(table: PsxTableData): Record<string, number> {
+  const headers = table.headers.map((header) => String(header ?? '').trim().toLowerCase());
+  const symbolIndex = headers.findIndex((label) => /symbol|ticker/.test(label));
+  const priceIndex = headers.findIndex((label) => /^current$|^price$/.test(label));
+  if (symbolIndex === -1 || priceIndex === -1) return {};
+
+  const prices: Record<string, number> = {};
+  for (const cells of table.rows) {
+    if (!Array.isArray(cells) || cells.length <= priceIndex) continue;
+    const ticker = normalizeTicker(cells[symbolIndex] ?? '');
+    const price = normalisePrice(String(cells[priceIndex] ?? '').trim());
+    if (ticker && price !== null) prices[ticker] = Math.round(price * 100) / 100;
+  }
+  return prices;
+}
+
+export interface PsxIndexPage {
+  constituents: Constituent[];
+  /** Ticker → current price; empty when the page carries no price column. */
+  prices: Record<string, number>;
+}
+
+/**
+ * Parse PSX's server-rendered index page (dps.psx.com.pk/indices/...) into
+ * constituents (weights) and current prices.
  * Kept defensive: PSX can change markup at any time.
  */
-export function parsePsxIndexHtml(html: string): Constituent[] {
-  if (typeof DOMParser === 'undefined') return [];
+export function parsePsxIndexPage(html: string): PsxIndexPage {
+  if (typeof DOMParser === 'undefined') return { constituents: [], prices: {} };
   const doc = new DOMParser().parseFromString(html, 'text/html');
 
   for (const table of Array.from(doc.querySelectorAll('table'))) {
@@ -219,10 +248,15 @@ export function parsePsxIndexHtml(html: string): Constituent[] {
       .map((row) => Array.from(row.querySelectorAll('td')).map((cell) => (cell.textContent ?? '').trim()));
 
     const constituents = constituentsFromTable({ headers, rows });
-    if (constituents.length > 0) return constituents;
+    if (constituents.length > 0) return { constituents, prices: pricesFromTable({ headers, rows }) };
   }
 
-  return [];
+  return { constituents: [], prices: {} };
+}
+
+/** Constituents only — see {@link parsePsxIndexPage}. */
+export function parsePsxIndexHtml(html: string): Constituent[] {
+  return parsePsxIndexPage(html).constituents;
 }
 
 /** Map an official PSX index URL onto the same-origin proxy path. */
@@ -265,12 +299,12 @@ async function fetchProxyOnce(
     }
 
     const html = await response.text();
-    const parsed = parsePsxIndexHtml(html);
-    if (parsed.length === 0) {
+    const page = parsePsxIndexPage(html);
+    if (page.constituents.length === 0) {
       return { dataset: null, message: 'The proxy responded, but no PSX constituent rows could be read.' };
     }
 
-    const analysis = analyzeConstituents(parsed, meta);
+    const analysis = analyzeConstituents(page.constituents, meta);
     if (!analysis.ok) return { dataset: null, message: analysis.errors.join(' ') };
 
     return {
@@ -280,6 +314,7 @@ async function fetchProxyOnce(
         origin: 'live',
         sourceLabel: 'PSX Data Portal — live via same-origin proxy',
         sourceUrl: meta.psxUrl,
+        prices: page.prices,
       }),
     };
   } catch (error) {
@@ -349,11 +384,11 @@ async function attemptPsxPage(index: IndexKey): Promise<{ dataset: IndexDataset 
       throw new Error(`PSX responded with HTTP ${response.status}.`);
     }
     const html = await response.text();
-    const parsed = parsePsxIndexHtml(html);
-    if (parsed.length === 0) {
+    const page = parsePsxIndexPage(html);
+    if (page.constituents.length === 0) {
       throw new Error('PSX responded, but no constituent rows could be read from the page.');
     }
-    const analysis = analyzeConstituents(parsed, meta);
+    const analysis = analyzeConstituents(page.constituents, meta);
     if (!analysis.ok) {
       throw new Error(analysis.errors.join(' '));
     }
@@ -363,6 +398,7 @@ async function attemptPsxPage(index: IndexKey): Promise<{ dataset: IndexDataset 
       origin: 'live',
       sourceLabel: 'PSX Data Portal (live fetch)',
       sourceUrl: meta.psxUrl,
+      prices: page.prices,
     });
     return { dataset, attempts: [{ label, ok: true }] };
   } catch (error) {

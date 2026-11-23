@@ -80,8 +80,11 @@ export function PriceDialog({
 
   const handleReset = () => {
     onReset();
-    setDraft(formatPriceList(tickers, snapshotPriceSet(index).prices));
-    setFeedback('Restored the bundled price snapshot.');
+    const snapshot = snapshotPriceSet(index);
+    setDraft(formatPriceList(tickers, snapshot.prices));
+    setFeedback(
+      snapshot.live ? 'Restored the prices from the last live refresh.' : 'Restored the bundled price snapshot.',
+    );
   };
 
   return (

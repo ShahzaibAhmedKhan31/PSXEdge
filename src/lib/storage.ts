@@ -8,7 +8,7 @@ export const STORAGE_KEYS = {
   pricesPrefix: 'psxedge.prices.',
   feedUrl: 'psxedge.feedUrl',
   datasetPrefix: 'psxedge.dataset.',
-  lastAttemptPrefix: 'psxedge.lastAttempt.',
+  priceSnapshotPrefix: 'psxedge.priceSnapshot.',
 } as const;
 
 function getStorage(): Storage | null {

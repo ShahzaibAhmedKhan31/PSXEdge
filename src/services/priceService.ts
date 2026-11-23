@@ -11,10 +11,48 @@ export interface PriceSet {
   edited: boolean;
   /** ISO timestamp of the snapshot capture or the last edit. */
   updatedAt: string;
+  /** True when the prices come from a successful live PSX refresh. */
+  live?: boolean;
 }
 
-/** A PriceSet that has been edited at least once. */
+export const LIVE_PRICE_LABEL = 'PSX Data Portal — live prices from last refresh';
+
+/** Prices saved from the last successful live refresh. */
+interface StoredPriceSnapshot {
+  prices: Record<string, number>;
+  capturedAt: string;
+}
+
+function priceSnapshotKey(index: IndexKey): string {
+  return `${STORAGE_KEYS.priceSnapshotPrefix}${index}`;
+}
+
+function cleanPrices(raw: unknown): Record<string, number> {
+  const prices: Record<string, number> = {};
+  if (!raw || typeof raw !== 'object') return prices;
+  for (const [ticker, value] of Object.entries(raw as Record<string, unknown>)) {
+    const price = normalisePrice(value);
+    if (price !== null && ticker.trim() !== '') prices[ticker.trim().toUpperCase()] = price;
+  }
+  return prices;
+}
+
+function loadLivePriceSnapshot(index: IndexKey): StoredPriceSnapshot | null {
+  const stored = readJSON<Partial<StoredPriceSnapshot>>(priceSnapshotKey(index));
+  if (!stored || typeof stored.capturedAt !== 'string' || Number.isNaN(Date.parse(stored.capturedAt))) return null;
+  const prices = cleanPrices(stored.prices);
+  return Object.keys(prices).length > 0 ? { prices, capturedAt: stored.capturedAt } : null;
+}
+
+/**
+ * The fallback price snapshot for an index: prices from the last successful
+ * live refresh when one has been saved, otherwise the bundled PSX snapshot.
+ */
 export function snapshotPriceSet(index: IndexKey): PriceSet {
+  const live = loadLivePriceSnapshot(index);
+  if (live) {
+    return { prices: { ...live.prices }, edited: false, updatedAt: live.capturedAt, live: true };
+  }
   return {
     prices: { ...SAMPLE_PRICES[index] },
     edited: false,
@@ -22,11 +60,29 @@ export function snapshotPriceSet(index: IndexKey): PriceSet {
   };
 }
 
-export function priceSetLabel(set: PriceSet): string {
-  return set.edited ? 'Edited in browser' : PRICE_SNAPSHOT.label;
+/**
+ * Record live prices from a refresh as the new snapshot and return the price
+ * set to use. Tickers PSX did not price this time keep their previous snapshot
+ * value, so the snapshot only ever moves forward and never loses a company.
+ */
+export function applyLivePrices(
+  index: IndexKey,
+  livePrices: Readonly<Record<string, number>>,
+  capturedAt: string,
+): PriceSet | null {
+  const fresh = cleanPrices(livePrices);
+  if (Object.keys(fresh).length === 0) return null;
+  const prices = { ...snapshotPriceSet(index).prices, ...fresh };
+  writeJSON(priceSnapshotKey(index), { prices, capturedAt } satisfies StoredPriceSnapshot);
+  return { prices, edited: false, updatedAt: capturedAt, live: true };
 }
 
-/** Restore the bundled snapshot, forgetting local edits. */
+export function priceSetLabel(set: PriceSet): string {
+  if (set.edited) return 'Edited in browser';
+  return set.live ? LIVE_PRICE_LABEL : PRICE_SNAPSHOT.label;
+}
+
+/** Prices last used in this browser, or the snapshot when none are saved. */
 export function loadPriceSet(index: IndexKey): PriceSet {
   const fallback = snapshotPriceSet(index);
   const stored = readJSON<Partial<PriceSet>>(`${STORAGE_KEYS.pricesPrefix}${index}`);
@@ -34,19 +90,14 @@ export function loadPriceSet(index: IndexKey): PriceSet {
     return fallback;
   }
 
-  const prices: Record<string, number> = {};
-  for (const [ticker, value] of Object.entries(stored.prices)) {
-    const price = normalisePrice(value);
-    if (price !== null && typeof ticker === 'string' && ticker.trim() !== '') {
-      prices[ticker.toUpperCase()] = price;
-    }
-  }
+  const prices = cleanPrices(stored.prices);
   const updatedAt =
     typeof stored.updatedAt === 'string' && !Number.isNaN(Date.parse(stored.updatedAt))
       ? stored.updatedAt
       : fallback.updatedAt;
 
-  return { prices, edited: stored.edited === true, updatedAt };
+  const edited = stored.edited === true;
+  return { prices, edited, updatedAt, ...(!edited && stored.live === true ? { live: true } : {}) };
 }
 
 export function savePriceSet(index: IndexKey, set: PriceSet): void {
@@ -54,6 +105,7 @@ export function savePriceSet(index: IndexKey, set: PriceSet): void {
     prices: set.prices,
     edited: set.edited,
     updatedAt: set.updatedAt,
+    live: set.live === true,
   });
 }
 

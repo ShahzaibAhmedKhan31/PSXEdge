@@ -12,8 +12,6 @@ import {
 } from '../services/indexDataService';
 import type { AttemptLog, IndexDataset, IndexKey } from '../types';
 
-const MIN_ATTEMPT_INTERVAL_MS = 6 * 60 * 60 * 1000; // 6 hours
-
 export interface RefreshFeedback {
   ok: boolean;
   message: string;
@@ -21,6 +19,8 @@ export interface RefreshFeedback {
   corsBlocked: boolean;
   /** Indices that received a fresh dataset. */
   updated: IndexKey[];
+  /** The fresh datasets (with live prices when PSX supplied them). */
+  datasets: Partial<Record<IndexKey, IndexDataset>>;
 }
 
 function initialDatasets(): Record<IndexKey, IndexDataset> {
@@ -33,10 +33,6 @@ function initialDatasets(): Record<IndexKey, IndexDataset> {
 function initialIndex(): IndexKey {
   const stored = readRaw(STORAGE_KEYS.selectedIndex);
   return isIndexKey(stored) ? stored : 'KSE100';
-}
-
-function lastAttemptKey(index: IndexKey): string {
-  return `${STORAGE_KEYS.lastAttemptPrefix}${index}`;
 }
 
 export function useIndexData() {
@@ -68,15 +64,12 @@ export function useIndexData() {
       try {
         const outcome = await refreshAllIndexData(index);
         if (!mounted.current) {
-          return { ok: false, message: 'Unmounted', corsBlocked: false, updated: [] };
+          return { ok: false, message: 'Unmounted', corsBlocked: false, updated: [], datasets: {} };
         }
 
         setAttempts(outcome.attempts);
 
         if (outcome.updated.length > 0) {
-          // Record the attempt only after a successful refresh: a failed refresh
-          // must not start the 6-hour lock-out, otherwise the user cannot retry.
-          INDEX_KEYS.forEach((key) => writeRaw(lastAttemptKey(key), String(Date.now())));
           for (const key of outcome.updated) {
             const dataset = outcome.datasets[key];
             if (dataset) saveCachedDataset(dataset);
@@ -97,6 +90,7 @@ export function useIndexData() {
                 : `${refreshed.join(' and ')} refreshed; ${missing.join(' and ')} kept the previous dataset.`,
             corsBlocked: outcome.corsBlocked,
             updated: outcome.updated,
+            datasets: outcome.datasets,
           };
         }
 
@@ -107,6 +101,7 @@ export function useIndexData() {
           ).join(' and ')} datasets.`,
           corsBlocked: outcome.corsBlocked,
           updated: [],
+          datasets: {},
         };
       } finally {
         if (mounted.current && !options?.silent) setRefreshing(false);
@@ -114,22 +109,6 @@ export function useIndexData() {
     },
     [index],
   );
-
-  // One automatic attempt per session, only when any index dataset is stale.
-  useEffect(() => {
-    const cached = INDEX_KEYS.map((key) => loadCachedDataset(key) ?? createBundledDataset(key));
-    if (!cached.some((dataset) => isDatasetStale(dataset))) return;
-
-    const lastAttempt = Math.max(...INDEX_KEYS.map((key) => Number(readRaw(lastAttemptKey(key)) ?? 0)));
-    if (Number.isFinite(lastAttempt) && Date.now() - lastAttempt < MIN_ATTEMPT_INTERVAL_MS) return;
-
-    // Do not clobber freshly imported datasets.
-    if (cached.some((dataset) => dataset.origin === 'imported' && datasetAgeDays(dataset) < 30)) return;
-
-    void refresh({ silent: true });
-    // Intentionally runs once per mount.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
 
   const importDataset = useCallback((next: IndexDataset) => {
     saveCachedDataset(next);

@@ -116,8 +116,8 @@ rule plus one small Vercel Function**, run by the host you already deploy to. Tr
   database, secret or paid service.
 - Live refresh is **host-dependent**: it works on Vercel and locally (Vite proxy). On a plain static host without an
   equivalent rewrite, the proxy 404s and the app falls back to the bundled/imported dataset.
-- Requests are forwarded to PSX, so PSX's terms of use and rate limits apply. PSXEdge refreshes only on demand (and at
-  most once automatically per session when a dataset is stale), never on a timer.
+- Requests are forwarded to PSX, so PSX's terms of use and rate limits apply. PSXEdge refreshes once automatically when
+  the app is opened and otherwise only on demand, never on a timer.
 - If you would rather keep the deployment strictly static, delete the `rewrites` block from `vercel.json`; the app
   continues to work with the bundled snapshot and manual import.
 
@@ -157,10 +157,15 @@ Prices move constantly, so they are fully editable:
 - **Inline** — type a new price directly in the *Price / share* column; the share counts and totals recalculate when the
   field loses focus (or on Enter).
 - **Bulk** — *Update prices* opens a dialog prefilled with `TICKER, PRICE` lines. Paste your broker's list (comma, tab,
-  colon or space separated, `Rs` and thousands separators accepted), apply, or reset to the bundled snapshot.
+  colon or space separated, `Rs` and thousands separators accepted), apply, or reset to the latest snapshot.
 - Edits are stored per index in `localStorage` and clearly labelled **“Edited in browser”**; the snapshot date is shown
-  under the table and in the Excel summary. There is no live price feed: PSX sends no CORS headers, and the app never
-  guesses a quote.
+  under the table and in the Excel summary.
+- **Live refresh updates the price snapshot.** A successful refresh reads the `CURRENT` column from PSX and saves it in
+  `localStorage` as the new snapshot (labelled *“PSX Data Portal — live prices from last refresh”*). It replaces any
+  edited prices. A company PSX did not price keeps its previous snapshot value. The fallback order is: live refresh →
+  last refreshed snapshot → bundled snapshot. A failed refresh never touches prices. The bundled
+  `src/data/priceSnapshot.ts` file itself is not rewritten (a browser cannot change deployed files), it stays as the
+  final fallback.
 
 ### 2. Manual import (works everywhere)
 
@@ -207,7 +212,10 @@ A plain array of those objects is also accepted.
 - Cached data is only replaced after a successful fetch/import that passes validation.
 - The Data panel shows the source, origin badge and retrieval timestamp.
 - After **7 days** the dataset is flagged as stale and a warning banner appears; the app still uses it rather than
-  inventing numbers. A refresh is attempted at most once every 6 hours, and only when the dataset is stale.
+  inventing numbers.
+- **A refresh runs automatically every time the app is opened** (with the normal refreshing indicator and a result
+  toast). It is skipped only when a manually imported dataset under 30 days old is in use, so an import is not
+  overwritten silently. If it fails, the last refreshed data, or else the bundled snapshot, stays in use.
 - **Use bundled** reverts an imported/cached dataset to the shipped snapshot.
 
 ---
@@ -341,8 +349,8 @@ remove the rewrite and rely on CSV/XLSX import — the app detects a missing pro
 
 - Index weightages change continuously with prices and periodic recompositions. A snapshot — bundled, imported or
   fetched — is a point-in-time view. Verify current data at [psx.com.pk](https://www.psx.com.pk) before trading.
-- Share prices are a dated PSX snapshot (20 Nov 2026) or your own edits — never live quotes. Edit them (or paste a fresh
-  list) before acting on a plan.
+- Share prices are the last refreshed PSX prices, the bundled snapshot (20 Nov 2026) or your own edits. They are not
+  streaming quotes. Check them before acting on a plan.
 - Whole shares mean the invested amount is normally **below** the budget; the difference is shown as uninvested cash
   rather than forced into an extra share.
 - The PSX endpoints are undocumented and may change; the parser is defensive and reports failures rather than guessing.

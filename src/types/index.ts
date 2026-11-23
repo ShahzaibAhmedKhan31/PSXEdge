@@ -35,6 +35,8 @@ export interface IndexDataset {
   retrievedAt: string;
   /** Optional filename for imported datasets. */
   importedFrom?: string;
+  /** Ticker → current share price (PKR), read from PSX on a live refresh. */
+  prices?: Record<string, number>;
 }
 
 /** Static configuration for each index. */

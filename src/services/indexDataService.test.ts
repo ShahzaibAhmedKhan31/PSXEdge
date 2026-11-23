@@ -3,6 +3,7 @@ import { INDEX_META } from '../data/indexMeta';
 import {
   classifyFetchError,
   constituentsFromTable,
+  pricesFromTable,
   proxyPathFor,
   refreshAllIndexData,
   refreshIndexData,
@@ -44,6 +45,24 @@ function installFakeDom(tables: string[][][]) {
 
 afterEach(() => {
   vi.unstubAllGlobals();
+});
+
+describe('pricesFromTable', () => {
+  it('reads the CURRENT column, strips XD and skips unusable prices', () => {
+    const prices = pricesFromTable({
+      headers: PSX_HEADERS,
+      rows: [
+        ['FFC XD', 'Fauji', '560.00', '1,571.30', '1', '1%', '9.00%', '1'],
+        ['UBL', 'United Bank', '430', '-', '1', '1%', '5.00%', '1'],
+        ['OGDC', 'OGDCL', '310', '0', '1', '1%', '5.00%', '1'],
+      ],
+    });
+    expect(prices).toEqual({ FFC: 1571.3 });
+  });
+
+  it('returns nothing when the table has no price column', () => {
+    expect(pricesFromTable({ headers: ['SYMBOL', 'IDX WTG (%)'], rows: [['FFC', '9%']] })).toEqual({});
+  });
 });
 
 describe('constituentsFromTable', () => {

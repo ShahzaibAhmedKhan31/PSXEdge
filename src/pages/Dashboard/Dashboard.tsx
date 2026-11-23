@@ -8,7 +8,7 @@ import { PriceDialog } from '../../components/PriceDialog/PriceDialog';
 import { DataStatus } from '../../components/DataRefresh/DataStatus';
 import { DataImportDialog } from '../../components/DataImport/DataImportDialog';
 import { Toast, type ToastMessage, type ToastTone } from '../../components/Toast/Toast';
-import { INDEX_META, isIndexKey } from '../../data/indexMeta';
+import { INDEX_KEYS, INDEX_META, isIndexKey } from '../../data/indexMeta';
 import { useIndexData } from '../../hooks/useIndexData';
 import { useInvestmentCalculator } from '../../hooks/useInvestmentCalculator';
 import { useSharePrices } from '../../hooks/useSharePrices';
@@ -23,6 +23,7 @@ import {
   sectorOptions,
 } from '../../services/investmentCalculator';
 import { parseAmountInput } from '../../utils/currencyFormatter';
+import { datasetAgeDays, loadCachedDataset } from '../../services/indexDataService';
 import { priceSetLabel } from '../../services/priceService';
 import type { IndexDataset, IndexKey } from '../../types';
 import type { AllocationFilter, TopNSelection } from '../../types/investment';
@@ -73,7 +74,7 @@ export function Dashboard() {
 
   const [investmentRaw, setInvestmentRaw] = useState(initialInvestmentRaw);
   const [filters, setFilters] = useState<Record<IndexKey, AllocationFilter>>(initialFilters);
-  const { priceSet, setPrice, applyPrices, resetToSnapshot } = useSharePrices(index);
+  const { priceSet, setPrice, applyPrices, applyLiveSnapshots, resetToSnapshot } = useSharePrices(index);
   const [exporting, setExporting] = useState(false);
   const [importOpen, setImportOpen] = useState(false);
   const [pricesOpen, setPricesOpen] = useState(false);
@@ -141,7 +142,13 @@ export function Dashboard() {
   const handleRefresh = useCallback(async () => {
     const result = await refresh();
     if (result.ok) {
-      showToast('success', 'Data refreshed', result.message);
+      // Live prices replace the price snapshot; failures leave it untouched.
+      const priced = applyLiveSnapshots(result.datasets);
+      showToast(
+        'success',
+        'Data refreshed',
+        priced > 0 ? `${result.message} Share prices updated for ${priced} listings.` : result.message,
+      );
     } else if (result.corsBlocked) {
       // The proxy was unavailable and the direct fallback hit PSX's missing CORS header.
       showToast(
@@ -156,7 +163,23 @@ export function Dashboard() {
         'Neither the /psx proxy nor the feed could be reached. Both datasets are unchanged — try again, or import a CSV/XLSX file.',
       );
     }
-  }, [refresh, showToast]);
+  }, [applyLiveSnapshots, refresh, showToast]);
+
+  // Refresh automatically every time the app is opened. A recent manual import is
+  // left alone so it is not overwritten behind the user's back. On failure the
+  // last refreshed data (or the bundled snapshot) stays in use.
+  const autoRefreshed = useRef(false);
+  useEffect(() => {
+    if (autoRefreshed.current) return;
+    autoRefreshed.current = true;
+    const hasRecentImport = INDEX_KEYS.some((key) => {
+      const cached = loadCachedDataset(key);
+      return cached?.origin === 'imported' && datasetAgeDays(cached) < 30;
+    });
+    if (!hasRecentImport) void handleRefresh();
+    // Intentionally runs once per page load.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   const handleResetToBundled = useCallback(() => {
     resetToBundled();

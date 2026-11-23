@@ -84,9 +84,15 @@ PSX publishes index constituents and weightages on its Data Portal:
 Those pages are server-rendered HTML and the upstream JSON routes (for example
 `dps.psx.com.pk/timeseries/...`) **do not send `Access-Control-Allow-Origin` headers**, so a browser cannot read them
 directly. To make **Refresh** work in production, the deployed app requests the same data through a **same-origin proxy**:
-a single rewrite in `vercel.json` forwards `/psx/*` to `https://dps.psx.com.pk/*`. There is no proxy server code, no
-extra service and no new dependency — the host forwards the request and the response is same-origin, so CORS never
-applies. The Vite dev/preview server mirrors the rewrite locally so behaviour is identical on `localhost`.
+a rewrite in `vercel.json` sends `/psx/*` to a tiny Vercel Function ([api/psx.ts](api/psx.ts)) that fetches
+`https://dps.psx.com.pk/*` and returns the response same-origin, so CORS never applies. The Vite dev/preview server
+mirrors this locally so behaviour is identical on `localhost`.
+
+**Why a function and not a plain external rewrite:** PSX sits behind DOSarrest, which geo-blocks some regions with
+`HTTP 462 Forbidden Region`. A plain external rewrite runs at the edge nearest the visitor — for Pakistan that is
+Vercel's Mumbai edge (`bom1`), and India is blocked. The function runs in the region pinned by `"regions"` in
+`vercel.json` (default `fra1`, Frankfurt). If a refresh ever reports HTTP 462 again, switch that to another region
+(for example `dxb1`, `sin1` or `iad1`) and redeploy.
 
 Refresh resolves data in this order, stopping at the first success:
 
@@ -104,9 +110,10 @@ dataset and the UI says so.
 
 The original brief asked for a 100% static frontend with no backend. A browser-only app can never read PSX directly, so
 the refresh button could never return live data. The proxy is the smallest possible change that fixes it: **one rewrite
-rule in `vercel.json`**, executed by the host you already deploy to. Trade-offs, stated plainly:
+rule plus one small Vercel Function**, run by the host you already deploy to. Trade-offs, stated plainly:
 
-- The app is still a static Vite build; there is no server application, database, secret or paid service.
+- The frontend is still a static Vite build; the only server code is the GET-only, fixed-host proxy function — no
+  database, secret or paid service.
 - Live refresh is **host-dependent**: it works on Vercel and locally (Vite proxy). On a plain static host without an
   equivalent rewrite, the proxy 404s and the app falls back to the bundled/imported dataset.
 - Requests are forwarded to PSX, so PSX's terms of use and rate limits apply. PSXEdge refreshes only on demand (and at

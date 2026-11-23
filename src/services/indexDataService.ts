@@ -258,7 +258,9 @@ async function fetchProxyOnce(
         message:
           response.status === 404
             ? `${PROXY_UNAVAILABLE_MESSAGE} (HTTP 404)`
-            : `The proxy responded with HTTP ${response.status}.`,
+            : response.status === 462
+              ? "PSX's DDoS protection rejected the proxy's region (HTTP 462 Forbidden Region). Change `regions` in vercel.json to another Vercel region and redeploy."
+              : `The proxy responded with HTTP ${response.status}.`,
       };
     }
 

@@ -1,10 +1,13 @@
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { SAMPLE_PRICES } from '../data/priceSnapshot';
 import { SAMPLE_KSE100 } from '../data/sampleKSE100';
 import {
+  LIVE_PRICE_LABEL,
+  applyLivePrices,
   formatPriceList,
   loadPriceSet,
   parsePriceList,
+  priceSetLabel,
   snapshotPriceSet,
   withPrice,
   withPrices,
@@ -115,5 +118,48 @@ describe('loadPriceSet', () => {
     expect(set.prices).toEqual(SAMPLE_PRICES.KMI30);
     expect(set.edited).toBe(false);
     expect(Number.isNaN(Date.parse(set.updatedAt))).toBe(false);
+  });
+});
+
+describe('live price snapshot', () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  function stubStorage(): Map<string, string> {
+    const store = new Map<string, string>();
+    vi.stubGlobal('window', {
+      localStorage: {
+        getItem: (key: string) => store.get(key) ?? null,
+        setItem: (key: string, value: string) => void store.set(key, value),
+        removeItem: (key: string) => void store.delete(key),
+      },
+    });
+    return store;
+  }
+
+  it('saves refreshed prices as the new snapshot, keeping unpriced tickers from the previous one', () => {
+    stubStorage();
+    const capturedAt = '2026-11-23T15:30:00+05:00';
+    const set = applyLivePrices('KMI30', { FFC: 600.5, MEBL: 0 }, capturedAt);
+
+    expect(set).not.toBeNull();
+    expect(set?.live).toBe(true);
+    expect(set?.prices.FFC).toBe(600.5);
+    expect(set?.prices.MEBL).toBe(SAMPLE_PRICES.KMI30.MEBL);
+    expect(priceSetLabel(set!)).toBe(LIVE_PRICE_LABEL);
+
+    // The snapshot (used for reset and fallback) now reflects the refresh.
+    const snapshot = snapshotPriceSet('KMI30');
+    expect(snapshot.prices.FFC).toBe(600.5);
+    expect(snapshot.updatedAt).toBe(capturedAt);
+    expect(snapshot.live).toBe(true);
+  });
+
+  it('leaves the snapshot untouched when the refresh carried no prices', () => {
+    const store = stubStorage();
+    expect(applyLivePrices('KSE100', {}, '2026-11-23T15:30:00+05:00')).toBeNull();
+    expect(store.size).toBe(0);
+    expect(snapshotPriceSet('KSE100').prices).toEqual(SAMPLE_PRICES.KSE100);
   });
 });

@@ -84,9 +84,15 @@ PSX publishes index constituents and weightages on its Data Portal:
 Those pages are server-rendered HTML and the upstream JSON routes (for example
 `dps.psx.com.pk/timeseries/...`) **do not send `Access-Control-Allow-Origin` headers**, so a browser cannot read them
 directly. To make **Refresh** work in production, the deployed app requests the same data through a **same-origin proxy**:
-a single rewrite in `vercel.json` forwards `/psx/*` to `https://dps.psx.com.pk/*`. There is no proxy server code, no
-extra service and no new dependency — the host forwards the request and the response is same-origin, so CORS never
-applies. The Vite dev/preview server mirrors the rewrite locally so behaviour is identical on `localhost`.
+a rewrite in `vercel.json` sends `/psx/*` to a tiny Vercel Function ([api/psx.ts](api/psx.ts)) that fetches
+`https://dps.psx.com.pk/*` and returns the response same-origin, so CORS never applies. The Vite dev/preview server
+mirrors this locally so behaviour is identical on `localhost`.
+
+**Why a function and not a plain external rewrite:** PSX sits behind DOSarrest, which geo-blocks some regions with
+`HTTP 462 Forbidden Region`. A plain external rewrite runs at the edge nearest the visitor — for Pakistan that is
+Vercel's Mumbai edge (`bom1`), and India is blocked. The function runs in the region pinned by `"regions"` in
+`vercel.json` (default `fra1`, Frankfurt). If a refresh ever reports HTTP 462 again, switch that to another region
+(for example `dxb1`, `sin1` or `iad1`) and redeploy.
 
 Refresh resolves data in this order, stopping at the first success:
 
@@ -104,13 +110,14 @@ dataset and the UI says so.
 
 The original brief asked for a 100% static frontend with no backend. A browser-only app can never read PSX directly, so
 the refresh button could never return live data. The proxy is the smallest possible change that fixes it: **one rewrite
-rule in `vercel.json`**, executed by the host you already deploy to. Trade-offs, stated plainly:
+rule plus one small Vercel Function**, run by the host you already deploy to. Trade-offs, stated plainly:
 
-- The app is still a static Vite build; there is no server application, database, secret or paid service.
+- The frontend is still a static Vite build; the only server code is the GET-only, fixed-host proxy function — no
+  database, secret or paid service.
 - Live refresh is **host-dependent**: it works on Vercel and locally (Vite proxy). On a plain static host without an
   equivalent rewrite, the proxy 404s and the app falls back to the bundled/imported dataset.
-- Requests are forwarded to PSX, so PSX's terms of use and rate limits apply. PSXEdge refreshes only on demand (and at
-  most once automatically per session when a dataset is stale), never on a timer.
+- Requests are forwarded to PSX, so PSX's terms of use and rate limits apply. PSXEdge refreshes once automatically when
+  the app is opened and otherwise only on demand, never on a timer.
 - If you would rather keep the deployment strictly static, delete the `rewrites` block from `vercel.json`; the app
   continues to work with the bundled snapshot and manual import.
 
@@ -150,10 +157,15 @@ Prices move constantly, so they are fully editable:
 - **Inline** — type a new price directly in the *Price / share* column; the share counts and totals recalculate when the
   field loses focus (or on Enter).
 - **Bulk** — *Update prices* opens a dialog prefilled with `TICKER, PRICE` lines. Paste your broker's list (comma, tab,
-  colon or space separated, `Rs` and thousands separators accepted), apply, or reset to the bundled snapshot.
+  colon or space separated, `Rs` and thousands separators accepted), apply, or reset to the latest snapshot.
 - Edits are stored per index in `localStorage` and clearly labelled **“Edited in browser”**; the snapshot date is shown
-  under the table and in the Excel summary. There is no live price feed: PSX sends no CORS headers, and the app never
-  guesses a quote.
+  under the table and in the Excel summary.
+- **Live refresh updates the price snapshot.** A successful refresh reads the `CURRENT` column from PSX and saves it in
+  `localStorage` as the new snapshot (labelled *“PSX Data Portal — live prices from last refresh”*). It replaces any
+  edited prices. A company PSX did not price keeps its previous snapshot value. The fallback order is: live refresh →
+  last refreshed snapshot → bundled snapshot. A failed refresh never touches prices. The bundled
+  `src/data/priceSnapshot.ts` file itself is not rewritten (a browser cannot change deployed files), it stays as the
+  final fallback.
 
 ### 2. Manual import (works everywhere)
 
@@ -200,7 +212,10 @@ A plain array of those objects is also accepted.
 - Cached data is only replaced after a successful fetch/import that passes validation.
 - The Data panel shows the source, origin badge and retrieval timestamp.
 - After **7 days** the dataset is flagged as stale and a warning banner appears; the app still uses it rather than
-  inventing numbers. A refresh is attempted at most once every 6 hours, and only when the dataset is stale.
+  inventing numbers.
+- **A refresh runs automatically every time the app is opened** (with the normal refreshing indicator and a result
+  toast). It is skipped only when a manually imported dataset under 30 days old is in use, so an import is not
+  overwritten silently. If it fails, the last refreshed data, or else the bundled snapshot, stays in use.
 - **Use bundled** reverts an imported/cached dataset to the shipped snapshot.
 
 ---
@@ -334,8 +349,8 @@ remove the rewrite and rely on CSV/XLSX import — the app detects a missing pro
 
 - Index weightages change continuously with prices and periodic recompositions. A snapshot — bundled, imported or
   fetched — is a point-in-time view. Verify current data at [psx.com.pk](https://www.psx.com.pk) before trading.
-- Share prices are a dated PSX snapshot (20 Nov 2026) or your own edits — never live quotes. Edit them (or paste a fresh
-  list) before acting on a plan.
+- Share prices are the last refreshed PSX prices, the bundled snapshot (20 Nov 2026) or your own edits. They are not
+  streaming quotes. Check them before acting on a plan.
 - Whole shares mean the invested amount is normally **below** the budget; the difference is shown as uninvested cash
   rather than forced into an extra share.
 - The PSX endpoints are undocumented and may change; the parser is defensive and reports failures rather than guessing.
